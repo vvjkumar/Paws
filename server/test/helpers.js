@@ -25,7 +25,7 @@ import { createApp } from '../app.js';
 export async function startServer(options = {}) {
   const ownDb = !options.db;
   const db = options.db || await freshDb();
-  await db.ready;
+  await db.ready();
   const app = createApp(db, options);
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));

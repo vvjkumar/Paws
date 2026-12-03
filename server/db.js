@@ -79,7 +79,7 @@ const MIGRATION_LOCK = 724_119_001;
 
 /**
  * Wrap a driver ({ query(sql, params) → {rows, rowCount}, transaction(fn), close() })
- * in the helpers the app uses. Migrations run once, before the first query.
+ * in the helpers the app uses. Migrations run once, before the first query (see ready()).
  */
 export function createDb(driver) {
   const wrap = (exec) => ({
@@ -91,16 +91,24 @@ export function createDb(driver) {
     },
   });
 
-  const ready = migrate(driver);
-  ready.catch(() => {}); // surfaced on first query instead of as an unhandled rejection
-  const base = wrap(async (sql, params) => { await ready; return driver.query(sql, params); });
+  // Migrations run lazily inside the first request that needs the database, never in
+  // the background: a serverless instance can be frozen right after it responds, and a
+  // half-finished migration would then hold its lock. A failed attempt is retried.
+  let readyPromise = null;
+  const ready = () => {
+    if (!readyPromise) {
+      readyPromise = migrate(driver).catch((err) => { readyPromise = null; throw err; });
+    }
+    return readyPromise;
+  };
+  const base = wrap(async (sql, params) => { await ready(); return driver.query(sql, params); });
 
   return {
     ...base,
     ready,
     /** Run fn inside one transaction; fn receives the same all/get/run helpers. */
     async tx(fn) {
-      await ready;
+      await ready();
       return driver.transaction((t) => fn(wrap((sql, params) => t.query(sql, params))));
     },
     close: () => driver.close(),
@@ -109,6 +117,8 @@ export function createDb(driver) {
 
 async function migrate(driver) {
   await driver.transaction(async (t) => {
+    // Never wait forever on a lock held by a stuck instance; give up and retry later.
+    await t.query("SET LOCAL lock_timeout = '15s'");
     await t.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK]);
     await t.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)');
     const { rows } = await t.query('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations');

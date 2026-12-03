@@ -14,7 +14,7 @@ const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 const db = url
   ? (await import('./db-pg.js')).openPgDb(url)
   : (await import('./db-pglite.js')).openPgliteDb(process.env.PGLITE_DIR || join(root, 'data', 'pglite'));
-await db.ready;
+await db.ready();
 
 const app = createApp(db, {
   secureCookies: prod && process.env.INSECURE_COOKIES !== '1',
