@@ -8,12 +8,12 @@ const parsers = { [types.INT8]: (v) => Number(v) };
 const normalize = (r) => ({ rows: r.rows, rowCount: r.affectedRows ?? r.rows.length });
 
 /** dir: a folder to persist into, or omitted for an in-memory database. */
-export function openPgliteDb(dir) {
+export function openPgliteDb(dir, { maxVersion } = {}) {
   if (dir) mkdirSync(dir, { recursive: true });
   const pg = new PGlite(dir, { parsers });
   return createDb({
     query: async (sql, params) => normalize(await pg.query(sql, params)),
     transaction: (fn) => pg.transaction((t) => fn({ query: async (sql, params) => normalize(await t.query(sql, params)) })),
     close: () => pg.close(),
-  });
+  }, { maxVersion });
 }

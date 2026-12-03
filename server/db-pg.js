@@ -9,7 +9,7 @@ pg.types.setTypeParser(20, (v) => Number(v));
 // (verify-full) and warns about a future change. Say verify-full explicitly to keep it.
 const strictSsl = (url) => url.replace(/([?&]sslmode=)(require|prefer|verify-ca)\b/, '$1verify-full');
 
-export function openPgDb(connectionString, { onPool } = {}) {
+export function openPgDb(connectionString, { onPool, maxVersion } = {}) {
   const pool = new pg.Pool({
     connectionString: strictSsl(connectionString),
     max: 5,
@@ -38,5 +38,5 @@ export function openPgDb(connectionString, { onPool } = {}) {
       }
     },
     close: () => pool.end(),
-  });
+  }, { maxVersion });
 }

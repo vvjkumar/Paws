@@ -1,17 +1,21 @@
 import express from 'express';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomInt } from 'node:crypto';
+import { randomInt, randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import {
   SESSION_COOKIE, SESSION_TTL_MS, hashPassword, verifyPassword, newSessionToken,
   hashToken, validateCredentials, rateLimiter,
 } from './auth.js';
 import { EVENT_TYPES } from './db.js';
 import { OAUTH_COOKIE, beginGoogleAuth, finishGoogleAuth, readOAuthCookie } from './google.js';
+import { createAppleVerifier } from './apple.js';
+import { createPush } from './push.js';
+import { isValidTz, startOfDayInTz } from './tz.js';
 
 const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
 const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const INVITE_TTL_MS = 1000 * 60 * 60 * 24 * 7;
+const AUTH_CODE_TTL_MS = 2 * 60 * 1000;
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
 
 function parseCookies(header) {
@@ -45,6 +49,8 @@ function publicUser(u) {
     email: u.email,
     hasPassword: !!u.pass_hash,
     google: !!u.google_sub,
+    apple: !!u.apple_sub,
+    notifications: { hold: !!u.push_hold, activity: !!u.push_activity, quietStart: u.quiet_start, quietEnd: u.quiet_end },
   };
 }
 
@@ -108,6 +114,34 @@ const sql = {
   userByName: (x, name) => x.get('SELECT * FROM users WHERE lower(username) = lower($1)', [name]),
   userByGoogle: (x, sub) => x.get('SELECT * FROM users WHERE google_sub = $1', [sub]),
   userById: (x, id) => x.get('SELECT * FROM users WHERE id = $1', [id]),
+  userByApple: (x, sub) => x.get('SELECT * FROM users WHERE apple_sub = $1', [sub]),
+  insertAppleUser: async (x, sub, email, name) =>
+    (await x.get('INSERT INTO users (apple_sub, email, display_name, created_at) VALUES ($1, $2, $3, $4) RETURNING id', [sub, email, name, Date.now()])).id,
+  setPassword: (x, id, username, hash) => x.run('UPDATE users SET username = $1, pass_hash = $2 WHERE id = $3 AND pass_hash IS NULL', [username, hash, id]),
+  setDisplayName: (x, id, name) => x.run('UPDATE users SET display_name = $1 WHERE id = $2', [name, id]),
+  setPrefs: (x, id, p) => x.run(`UPDATE users SET push_hold = COALESCE($1, push_hold), push_activity = COALESCE($2, push_activity),
+                                 quiet_start = COALESCE($3, quiet_start), quiet_end = COALESCE($4, quiet_end) WHERE id = $5`,
+    [p.hold ?? null, p.activity ?? null, p.quietStart ?? null, p.quietEnd ?? null, id]),
+
+  insertAuthCode: (x, hash, userId, challenge) =>
+    x.run('INSERT INTO auth_codes (code_hash, user_id, challenge, expires_at) VALUES ($1, $2, $3, $4)', [hash, userId, challenge, Date.now() + AUTH_CODE_TTL_MS]),
+  // One use only: the row is deleted whether or not the verifier then matches.
+  consumeAuthCode: async (x, hash) => {
+    await x.run('DELETE FROM auth_codes WHERE expires_at < $1', [Date.now()]);
+    return x.get('DELETE FROM auth_codes WHERE code_hash = $1 AND expires_at >= $2 RETURNING user_id, challenge', [hash, Date.now()]);
+  },
+
+  upsertDevice: (x, userId, d) =>
+    x.run(`INSERT INTO devices (user_id, token, platform, environment, tz, app_version, created_at, updated_at)
+           VALUES ($1, $2, 'ios', $3, $4, $5, $6, $6)
+           ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, environment = EXCLUDED.environment,
+             tz = EXCLUDED.tz, app_version = EXCLUDED.app_version, updated_at = EXCLUDED.updated_at`,
+      [userId, d.token, d.environment, d.tz, d.appVersion, Date.now()]),
+  deleteDevice: (x, userId, token) => x.run('DELETE FROM devices WHERE user_id = $1 AND token = $2', [userId, token]),
+
+  lastPotty: (x, dogId, before) => x.get(`SELECT occurred_at FROM events WHERE dog_id = $1 AND type = 'potty' AND occurred_at <= $2 ORDER BY occurred_at DESC LIMIT 1`, [dogId, before]),
+  lastWater: (x, dogId, before) => x.get(`SELECT type, occurred_at FROM events WHERE dog_id = $1 AND type IN ('water_away','water_back') AND occurred_at <= $2 ORDER BY occurred_at DESC LIMIT 1`, [dogId, before]),
+  countsBetween: (x, dogId, from, to) => x.all('SELECT type, COUNT(*)::int AS n FROM events WHERE dog_id = $1 AND occurred_at >= $2 AND occurred_at < $3 GROUP BY type', [dogId, from, to]),
   insertUser: async (x, username, hash) =>
     (await x.get('INSERT INTO users (username, pass_hash, created_at) VALUES ($1, $2, $3) RETURNING id', [username, hash, Date.now()])).id,
   insertGoogleUser: async (x, sub, email, name) =>
@@ -168,18 +202,40 @@ const toId = (v) => { const n = Number(v); return Number.isInteger(n) && n > 0 &
  * @param db        from createDb() (db.js): async all/get/run plus tx(fn)
  * @param options   secureCookies, staticDir, google (config from googleConfig() or null), fetchImpl (tests)
  */
-export function createApp(db, { secureCookies = false, staticDir = null, google = null, fetchImpl } = {}) {
+export function createApp(db, {
+  secureCookies = false, staticDir = null, google = null, fetchImpl,
+  apple = null,            // from appleConfig(): enables Sign in with Apple for the native app
+  apns = null,             // from createApnsClient(): enables push notifications
+  background,              // (promise) => void, e.g. waitUntil on Vercel
+  cronSecret = null,       // protects /api/cron/reminders
+  appScheme = 'paws',      // custom URL scheme the native app registers
+  appleAppId = null,       // "TEAMID.bundle.id", served in the universal links file
+  corsOrigins = ['capacitor://localhost'],
+} = {}) {
+  const push = createPush({ db, apns, background });
+  const verifyApple = apple ? createAppleVerifier(apple, { fetchImpl }) : null;
+  const cors = new Set(corsOrigins);
+  const safeEqual = (a, b) => {
+    const x = createHash('sha256').update(String(a)).digest();
+    const y = createHash('sha256').update(String(b)).digest();
+    return timingSafeEqual(x, y);
+  };
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   const cookieOpts = { httpOnly: true, sameSite: 'lax', secure: secureCookies, path: '/' };
   const setSessionCookie = (res, token) => res.cookie(SESSION_COOKIE, token, { ...cookieOpts, maxAge: SESSION_TTL_MS });
-  const startSession = async (res, userId) => {
+  const isApp = (req) => req.get('x-paws-client') === 'app';
+  /** Browsers get an httpOnly cookie. The native app gets the token back (to keep in the Keychain) and no cookie. */
+  const startSession = async (req, res, userId) => {
     const token = newSessionToken();
     await sql.insertSession(db, hashToken(token), userId, Date.now() + SESSION_TTL_MS);
+    if (isApp(req)) return token;
     setSessionCookie(res, token);
+    return undefined;
   };
+  const withToken = (payload, token) => (token ? { ...payload, token } : payload);
 
   /** Everything the client needs about the signed-in person and their pack. */
   const mePayload = async (userId) => {
@@ -227,13 +283,29 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
   };
 
   // --- middleware ---------------------------------------------------------
+  app.use('/api', (req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && cors.has(origin)) {
+      res.set({
+        'Access-Control-Allow-Origin': origin,
+        Vary: 'Origin',
+        'Access-Control-Allow-Headers': 'authorization, content-type, x-paws, x-paws-client',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Max-Age': '86400',
+      });
+      if (req.method === 'OPTIONS') return res.status(204).end();
+    }
+    next();
+  });
+
   app.use('/api', async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     // CSRF defence: state-changing API calls must come from our own JS (custom header).
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('x-paws') !== '1') {
       return res.status(403).json({ error: 'Forbidden' });
     }
-    const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+    const bearer = /^Bearer (\S+)$/i.exec(req.get('authorization') || '')?.[1];
+    const token = bearer || parseCookies(req.headers.cookie)[SESSION_COOKIE];
     if (token) {
       const th = hashToken(token);
       const s = await sql.sessionByHash(db, th);
@@ -242,7 +314,7 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
         req.tokenHash = th;
         if (s.expires_at - Date.now() < SESSION_TTL_MS - 1000 * 60 * 60 * 24) {
           await sql.touchSession(db, Date.now() + SESSION_TTL_MS, th);
-          setSessionCookie(res, token);
+          if (!bearer) setSessionCookie(res, token);
         }
       }
     }
@@ -265,7 +337,7 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
   const authLimit = rateLimiter({ windowMs: 10 * 60 * 1000, max: 30 });
   const inviteLimit = rateLimiter({ windowMs: 10 * 60 * 1000, max: 60 });
 
-  app.get('/api/config', (req, res) => res.json({ google: !!google }));
+  app.get('/api/config', (req, res) => res.json({ google: !!google, apple: !!apple }));
 
   app.get('/api/health', async (req, res) => {
     await db.get('SELECT 1 AS ok');
@@ -287,9 +359,9 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
       if (e.code === '23505') return res.status(409).json({ error: 'That username is taken.' });
       throw e;
     }
-    await startSession(res, id);
+    const token = await startSession(req, res, id);
     const inviteError = (invite && (await acceptInvite(id, invite))?.error) || null;
-    res.status(201).json({ ...(await mePayload(id)), inviteError });
+    res.status(201).json(withToken({ ...(await mePayload(id)), inviteError }, token));
   });
 
   app.post('/api/auth/login', authLimit, json, async (req, res) => {
@@ -302,9 +374,9 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
       ? await verifyPassword(password, user.pass_hash)
       : (await hashPassword(password), false); // keep timing similar for unknown users
     if (!ok) return res.status(401).json({ error: 'Incorrect username or password.' });
-    await startSession(res, user.id);
+    const token = await startSession(req, res, user.id);
     const inviteError = (invite && (await acceptInvite(user.id, invite))?.error) || null;
-    res.json({ ...(await mePayload(user.id)), inviteError });
+    res.json(withToken({ ...(await mePayload(user.id)), inviteError }, token));
   });
 
   app.post('/api/auth/logout', async (req, res) => {
@@ -320,16 +392,25 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
       return res.redirect(302, google.publicUrl + req.originalUrl);
     }
     const mode = req.query.mode === 'link' ? 'link' : 'login';
-    if (mode === 'link' && !req.userId) return res.redirect(302, '/');
     const invite = normalizeInviteCode(req.query.invite);
-    const { url, cookie } = beginGoogleAuth(google, req, { mode, invite });
+    // From the native app: no cookie session. The app proves it started the flow with a PKCE-style challenge.
+    let appChallenge = null;
+    if (req.query.client === 'app') {
+      appChallenge = String(req.query.challenge || '');
+      if (mode === 'link' || !/^[A-Za-z0-9_-]{43}$/.test(appChallenge)) return res.status(400).json({ error: 'Bad request.' });
+    }
+    if (mode === 'link' && !req.userId) return res.redirect(302, '/');
+    const { url, cookie } = beginGoogleAuth(google, req, { mode, invite, appChallenge });
     res.cookie(OAUTH_COOKIE, cookie, { ...cookieOpts, maxAge: 10 * 60 * 1000, path: '/api/auth/google' });
     res.redirect(302, url);
   });
 
   app.get('/api/auth/google/callback', async (req, res) => {
-    const fail = (msg, to = '/') => res.redirect(302, `${to}?auth_error=${encodeURIComponent(msg)}`);
     const saved = readOAuthCookie(parseCookies(req.headers.cookie)[OAUTH_COOKIE]);
+    const toApp = (params) => res.redirect(302, `${appScheme}://auth?${new URLSearchParams(params)}`);
+    const fail = (msg, to = '/') => (saved?.appChallenge
+      ? toApp({ error: msg })
+      : res.redirect(302, `${to}?auth_error=${encodeURIComponent(msg)}`));
     res.clearCookie(OAUTH_COOKIE, { path: '/api/auth/google' });
     if (!google) return fail('Google sign-in isn’t set up on this server.');
     if (req.query.error) return fail(req.query.error === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google sign-in failed. Please try again.');
@@ -360,14 +441,75 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
         user = await sql.userByGoogle(db, who.sub);
       }
     }
-    await startSession(res, user.id);
     const inviteError = saved.invite ? (await acceptInvite(user.id, saved.invite))?.error : null;
+    if (saved.appChallenge) {
+      // Hand the app a one-time code (not the session); it redeems it with its secret verifier.
+      const code = randomBytes(24).toString('base64url');
+      await sql.insertAuthCode(db, hashToken(code), user.id, saved.appChallenge);
+      return toApp({ code, ...(inviteError ? { invite_error: inviteError } : {}) });
+    }
+    await startSession(req, res, user.id);
     res.redirect(302, inviteError ? `/?auth_error=${encodeURIComponent(inviteError)}` : '/');
   });
 
   app.delete('/api/auth/google', requireAuth, async (req, res) => {
     const info = await sql.unlinkGoogle(db, req.userId);
     if (!info.changes) return res.status(400).json({ error: 'Set a password before disconnecting Google, or you won’t be able to sign in.' });
+    res.json(await mePayload(req.userId));
+  });
+
+  // --- native app sign-in ------------------------------------------------------
+  app.post('/api/auth/exchange', authLimit, json, async (req, res) => {
+    const { code, verifier } = req.body || {};
+    if (typeof code !== 'string' || typeof verifier !== 'string' || verifier.length < 43 || verifier.length > 128) {
+      return res.status(400).json({ error: 'Bad request.' });
+    }
+    const row = await sql.consumeAuthCode(db, hashToken(code));
+    const expected = createHash('sha256').update(verifier).digest('base64url');
+    if (!row || !safeEqual(row.challenge, expected)) return res.status(401).json({ error: 'That sign-in expired. Please try again.' });
+    const token = await startSession(req, res, row.user_id);
+    res.json(withToken(await mePayload(row.user_id), token));
+  });
+
+  app.post('/api/auth/apple', authLimit, json, async (req, res) => {
+    if (!verifyApple) return res.status(404).json({ error: 'Sign in with Apple isn’t set up on this server.' });
+    const { identityToken, rawNonce, fullName, invite } = req.body || {};
+    if (typeof identityToken !== 'string' || typeof rawNonce !== 'string' || rawNonce.length < 16) {
+      return res.status(400).json({ error: 'Bad request.' });
+    }
+    let who;
+    try { who = await verifyApple(identityToken, rawNonce); } catch { return res.status(401).json({ error: 'Sign in with Apple could not be verified.' }); }
+    let user = await sql.userByApple(db, who.sub);
+    if (!user) {
+      // Apple shares the name only the first time, so keep it now.
+      const name = cleanText([fullName?.givenName, fullName?.familyName].filter((v) => typeof v === 'string').join(' '), 60);
+      try {
+        user = await sql.userById(db, await sql.insertAppleUser(db, who.sub, who.email, name));
+      } catch (e) {
+        if (e.code !== '23505') throw e; // a double-tapped request created it a moment ago
+        user = await sql.userByApple(db, who.sub);
+      }
+    }
+    const token = await startSession(req, res, user.id);
+    const inviteError = (invite && (await acceptInvite(user.id, invite))?.error) || null;
+    res.json(withToken({ ...(await mePayload(user.id)), inviteError }, token));
+  });
+
+  // Lets an Apple- or Google-only account add a username and password, so it can sign in on the web too.
+  app.put('/api/auth/password', requireAuth, authLimit, json, async (req, res) => {
+    const user = await sql.userById(db, req.userId);
+    if (user.pass_hash) return res.status(409).json({ error: 'This login already has a password.' });
+    const { username, password } = req.body || {};
+    const err = validateCredentials(username, password);
+    if (err) return res.status(400).json({ error: err });
+    const u = username.trim();
+    if (await sql.userByName(db, u)) return res.status(409).json({ error: 'That username is taken.' });
+    try {
+      await sql.setPassword(db, req.userId, u, await hashPassword(password));
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'That username is taken.' });
+      throw e;
+    }
     res.json(await mePayload(req.userId));
   });
 
@@ -381,6 +523,39 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
   app.delete('/api/me', requireAuth, async (req, res) => {
     await db.tx(async (x) => { await leavePack(x, req.userId); await sql.deleteUser(x, req.userId); });
     res.clearCookie(SESSION_COOKIE, { path: '/' });
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/me', requireAuth, json, async (req, res) => {
+    const name = cleanText(req.body?.displayName, 40);
+    if (!name) return res.status(400).json({ error: 'Please enter a name.' });
+    await sql.setDisplayName(db, req.userId, name);
+    res.json(await mePayload(req.userId));
+  });
+
+  app.put('/api/me/notifications', requireAuth, json, async (req, res) => {
+    const b = req.body || {};
+    const hour = (v) => (Number.isInteger(v) && v >= 0 && v <= 23 ? v : undefined);
+    const bool = (v) => (typeof v === 'boolean' ? v : undefined);
+    await sql.setPrefs(db, req.userId, { hold: bool(b.hold), activity: bool(b.activity), quietStart: hour(b.quietStart), quietEnd: hour(b.quietEnd) });
+    res.json(await mePayload(req.userId));
+  });
+
+  // The app registers its APNs token here (on sign-in and whenever it changes).
+  app.put('/api/devices', requireAuth, json, async (req, res) => {
+    const { token, environment, tz, appVersion } = req.body || {};
+    if (typeof token !== 'string' || !/^[0-9a-fA-F]{32,200}$/.test(token)) return res.status(400).json({ error: 'Bad request.' });
+    await sql.upsertDevice(db, req.userId, {
+      token: token.toLowerCase(),
+      environment: environment === 'sandbox' ? 'sandbox' : 'production',
+      tz: isValidTz(tz) ? tz : null,
+      appVersion: cleanText(appVersion, 20),
+    });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/devices/:token', requireAuth, async (req, res) => {
+    await sql.deleteDevice(db, req.userId, String(req.params.token).toLowerCase());
     res.json({ ok: true });
   });
 
@@ -401,7 +576,9 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
       if (existing) await sql.updateDog(x, fields, existing.id);
       else await sql.addMember(x, await sql.insertDog(x, fields, req.userId), req.userId, 'owner');
     });
-    res.json({ dog: publicDog(await sql.dogForUser(db, req.userId)) });
+    const saved = await sql.dogForUser(db, req.userId);
+    await push.scheduleReminder(db, saved.id);
+    res.json({ dog: publicDog(saved) });
   });
 
   app.put('/api/dog/photo', requireAuth, requireDog,
@@ -508,6 +685,8 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
     const row = await sql.insertEvent(db, req.dog.id, {
       ...value, pee: hasPP ? value.pee || 0 : 0, poop: hasPP ? value.poop || 0 : 0, note: value.note ?? null,
     }, req.userId);
+    await push.scheduleReminder(db, req.dog.id);
+    push.notifyActivity({ dog: req.dog, event: { id: row.id, type: row.type, pee: !!row.pee, poop: !!row.poop }, actorId: req.userId });
     res.status(201).json({ event: publicEvent(row) });
   });
 
@@ -521,14 +700,50 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
     const hasPP = merged.type === 'potty' || merged.type === 'accident';
     if (hasPP && !merged.pee && !merged.poop) return res.status(400).json({ error: 'Choose pee, poop, or both.' });
     if (!hasPP) { merged.pee = 0; merged.poop = 0; }
-    res.json({ event: publicEvent(await sql.updateEvent(db, merged, req.dog.id)) });
+    const updated = await sql.updateEvent(db, merged, req.dog.id);
+    await push.scheduleReminder(db, req.dog.id);
+    res.json({ event: publicEvent(updated) });
   });
 
   app.delete('/api/events/:id', requireAuth, requireDog, async (req, res) => {
     const id = toId(req.params.id);
     const info = id ? await sql.deleteEvent(db, id, req.dog.id) : { changes: 0 };
     if (!info.changes) return res.status(404).json({ error: 'Not found.' });
+    await push.scheduleReminder(db, req.dog.id);
     res.json({ ok: true });
+  });
+
+  // --- widget -----------------------------------------------------------------
+  // One small, cheap call for the Home Screen widget (and any future Live Activity).
+  // The widget counts up from lastPottyAt itself, so it stays correct between refreshes.
+  app.get('/api/widget', requireAuth, requireDog, async (req, res) => {
+    const now = Date.now();
+    const tz = isValidTz(req.query.tz) ? req.query.tz : 'UTC';
+    const dayStart = startOfDayInTz(now, tz);
+    const [last, water, counts] = await Promise.all([
+      sql.lastPotty(db, req.dog.id, now),
+      sql.lastWater(db, req.dog.id, now),
+      sql.countsBetween(db, req.dog.id, dayStart, now + 1),
+    ]);
+    const n = (type) => counts.find((c) => c.type === type)?.n || 0;
+    const goalHoldMs = req.dog.goal_hold_minutes * 60_000;
+    res.json({
+      now,
+      dog: { name: req.dog.name, goalBreaks: req.dog.goal_breaks, goalHoldMinutes: req.dog.goal_hold_minutes, hasPhoto: !!req.dog.photo_type, photoVersion: req.dog.photo_version },
+      lastPottyAt: last?.occurred_at ?? null,
+      goalReachedAt: last ? last.occurred_at + goalHoldMs : null,
+      today: { breaks: n('potty'), accidents: n('accident'), meals: n('meal') },
+      water: { away: water?.type === 'water_away', since: water?.type === 'water_away' ? water.occurred_at : null },
+    });
+  });
+
+  // --- scheduled jobs -----------------------------------------------------------
+  // Hit about once a minute by Vercel Cron or any pinger, with  Authorization: Bearer <CRON_SECRET>.
+  app.get('/api/cron/reminders', async (req, res) => {
+    if (!cronSecret) return res.status(503).json({ error: 'Reminders aren’t configured.' });
+    const given = /^Bearer (\S+)$/i.exec(req.get('authorization') || '')?.[1] || '';
+    if (!safeEqual(given, cronSecret)) return res.status(401).json({ error: 'Unauthorized.' });
+    res.json(await push.dispatchDue());
   });
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));
@@ -541,6 +756,12 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
     res.status(status).json({
       error: status === 413 ? 'That file is too large.' : status < 500 ? 'Bad request.' : 'Something went wrong.',
     });
+  });
+
+  // Lets invite links (/join/CODE) open the iOS app when it's installed.
+  app.get('/.well-known/apple-app-site-association', (req, res) => {
+    if (!appleAppId) return res.status(404).end();
+    res.type('application/json').send(JSON.stringify({ applinks: { details: [{ appIDs: [appleAppId], components: [{ '/': '/join/*' }] }] } }));
   });
 
   // --- static frontend (self-hosted only; on Vercel the CDN serves dist/) -----

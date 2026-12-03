@@ -27,7 +27,7 @@ export function redirectUri(cfg, req) {
 }
 
 /** Build the Google consent URL plus the transient state we keep in a cookie. */
-export function beginGoogleAuth(cfg, req, { mode, invite }) {
+export function beginGoogleAuth(cfg, req, { mode, invite, appChallenge = null }) {
   const state = b64url(randomBytes(24));
   const nonce = b64url(randomBytes(24));
   const verifier = b64url(randomBytes(48));
@@ -43,7 +43,7 @@ export function beginGoogleAuth(cfg, req, { mode, invite }) {
     code_challenge_method: 'S256',
     prompt: 'select_account',
   });
-  const cookie = b64url(JSON.stringify({ state, nonce, verifier, mode, invite: invite || null, t: Date.now() }));
+  const cookie = b64url(JSON.stringify({ state, nonce, verifier, mode, invite: invite || null, appChallenge, t: Date.now() }));
   return { url: `${AUTH_URL}?${params}`, cookie };
 }
 

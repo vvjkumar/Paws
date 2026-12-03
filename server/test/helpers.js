@@ -26,7 +26,9 @@ export async function startServer(options = {}) {
   const ownDb = !options.db;
   const db = options.db || await freshDb();
   await db.ready();
-  const app = createApp(db, options);
+  // Background work (push sends) is collected so tests can wait for it with drain().
+  const pending = [];
+  const app = createApp(db, { background: (p) => { pending.push(p.catch((e) => { console.error('BACKGROUND ERROR', e); })); }, ...options });
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -61,10 +63,12 @@ export async function startServer(options = {}) {
       return {
         status: res.status,
         location: res.headers.get('location'),
+        headers: Object.fromEntries(res.headers),
         body: ct.includes('json') ? await res.json() : await res.arrayBuffer(),
       };
     };
     return { call, jar };
   };
-  return { base, client, db, close: async () => { server.close(); if (ownDb) await db.close(); } };
+  return { base, client, db, drain: async () => { while (pending.length) await Promise.allSettled(pending.splice(0)); },
+    close: async () => { server.close(); if (ownDb) await db.close(); } };
 }

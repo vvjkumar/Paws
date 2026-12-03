@@ -69,6 +69,12 @@ On iPhone, open the site in Safari → Share → **Add to Home Screen** for the 
 | `GOOGLE_CLIENT_ID` | | Enables Google sign-in (with the secret) |
 | `GOOGLE_CLIENT_SECRET` | | |
 | `PUBLIC_URL` | request host | e.g. `https://paws.example.com`, used for the Google redirect URI |
+| `APPLE_BUNDLE_ID` | | Enables Sign in with Apple for the iOS app (see [docs/IOS.md](docs/IOS.md)) |
+| `APPLE_APP_ID` | | `TEAMID.bundle.id`, serves the universal-links file so invite links open the app |
+| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY`, `APNS_BUNDLE_ID` | | Enable push notifications (all four needed) |
+| `CRON_SECRET` | | Protects `GET /api/cron/reminders`, which a scheduler hits every minute |
+| `APP_URL_SCHEME` | `paws` | Custom URL scheme the iOS app registers for the Google sign-in handoff |
+| `CORS_ORIGINS` | `capacitor://localhost` | Comma-separated origins allowed to call the API from the native app |
 
 ### Turning on Google sign-in
 
@@ -78,6 +84,8 @@ On iPhone, open the site in Safari → Share → **Add to Home Screen** for the 
 4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PUBLIC_URL`, then restart. The Google button appears automatically; without these variables it stays hidden.
 
 Sign-in uses the server-side authorization-code flow with PKCE, state and nonce checks, so it works in Safari and from an iPhone Home Screen app without loading any Google script.
+
+The same API serves the website (httpOnly cookie) and the iOS app (Bearer token, `x-paws-client: app`). See [docs/IOS.md](docs/IOS.md) for the app API, push notifications, the widget endpoint and what to do once the Apple developer account exists.
 
 Schema changes are versioned migrations in `server/db.js` and apply automatically on start.
 

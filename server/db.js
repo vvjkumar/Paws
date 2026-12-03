@@ -72,6 +72,47 @@ const MIGRATIONS = [
     );
     CREATE INDEX events_dog_time ON events(dog_id, occurred_at);
   `,
+  // 2: native iOS app support. Sign in with Apple, one-time handoff codes for the
+  //    browser-based Google flow, push devices, notification preferences, and the
+  //    hold-reminder queue. Additive only: existing rows and the web app keep working.
+  `
+    ALTER TABLE users ADD COLUMN apple_sub TEXT;
+    CREATE UNIQUE INDEX users_apple_sub ON users (apple_sub) WHERE apple_sub IS NOT NULL;
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_check;
+    ALTER TABLE users ADD CONSTRAINT users_has_login CHECK (pass_hash IS NOT NULL OR google_sub IS NOT NULL OR apple_sub IS NOT NULL);
+    ALTER TABLE users ADD COLUMN push_hold BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE users ADD COLUMN push_activity BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE users ADD COLUMN quiet_start SMALLINT NOT NULL DEFAULT 22;
+    ALTER TABLE users ADD COLUMN quiet_end SMALLINT NOT NULL DEFAULT 7;
+
+    CREATE TABLE auth_codes (
+      code_hash   TEXT PRIMARY KEY,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      challenge   TEXT NOT NULL,
+      expires_at  BIGINT NOT NULL
+    );
+
+    CREATE TABLE devices (
+      id          SERIAL PRIMARY KEY,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token       TEXT NOT NULL UNIQUE,
+      platform    TEXT NOT NULL DEFAULT 'ios',
+      environment TEXT NOT NULL DEFAULT 'production' CHECK (environment IN ('sandbox','production')),
+      tz          TEXT,
+      app_version TEXT,
+      created_at  BIGINT NOT NULL,
+      updated_at  BIGINT NOT NULL
+    );
+    CREATE INDEX devices_user ON devices(user_id);
+
+    CREATE TABLE dog_reminders (
+      dog_id     INTEGER PRIMARY KEY REFERENCES dogs(id) ON DELETE CASCADE,
+      due_at     BIGINT NOT NULL,
+      anchor_at  BIGINT NOT NULL,
+      sent_at    BIGINT
+    );
+    CREATE INDEX dog_reminders_due ON dog_reminders(due_at) WHERE sent_at IS NULL;
+  `
 ];
 
 // Arbitrary constant so concurrent cold starts don't run migrations twice.
@@ -81,7 +122,7 @@ const MIGRATION_LOCK = 724_119_001;
  * Wrap a driver ({ query(sql, params) → {rows, rowCount}, transaction(fn), close() })
  * in the helpers the app uses. Migrations run once, before the first query (see ready()).
  */
-export function createDb(driver) {
+export function createDb(driver, { maxVersion = Infinity } = {}) {
   const wrap = (exec) => ({
     all: async (sql, params = []) => (await exec(sql, params)).rows,
     get: async (sql, params = []) => (await exec(sql, params)).rows[0],
@@ -97,7 +138,7 @@ export function createDb(driver) {
   let readyPromise = null;
   const ready = () => {
     if (!readyPromise) {
-      readyPromise = migrate(driver).catch((err) => { readyPromise = null; throw err; });
+      readyPromise = migrate(driver, maxVersion).catch((err) => { readyPromise = null; throw err; });
     }
     return readyPromise;
   };
@@ -115,7 +156,7 @@ export function createDb(driver) {
   };
 }
 
-async function migrate(driver) {
+async function migrate(driver, maxVersion = Infinity) {
   // A serverless instance frozen mid-migration leaves its session "idle in transaction"
   // while holding the lock. After 30s it is clearly abandoned: end it so its work rolls back.
   await driver.query(`
@@ -131,7 +172,7 @@ async function migrate(driver) {
     await t.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK]);
     await t.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)');
     const { rows } = await t.query('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations');
-    for (let v = Number(rows[0].v); v < MIGRATIONS.length; v++) {
+    for (let v = Number(rows[0].v); v < Math.min(MIGRATIONS.length, maxVersion); v++) {
       for (const stmt of splitStatements(MIGRATIONS[v])) await t.query(stmt);
       await t.query('INSERT INTO schema_migrations (version, applied_at) VALUES ($1, $2)', [v + 1, Date.now()]);
     }
