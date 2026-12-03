@@ -97,3 +97,15 @@ test('Google sign-in: sign up, sign in again, join via invite, link to password 
     } finally { await srv2.close(); }
   } finally { await srv.close(); }
 });
+
+test('Google sign-in starts on PUBLIC_URL when reached from another hostname', async () => {
+  const { googleConfig } = await import('../google.js');
+  const cfg = googleConfig({ GOOGLE_CLIENT_ID: CLIENT_ID, GOOGLE_CLIENT_SECRET: 'shh', PUBLIC_URL: 'https://paws.example/ ' });
+  assert.equal(cfg.publicUrl, 'https://paws.example');
+  const srv = await startServer({ google: cfg });
+  try {
+    const r = await srv.client().call('GET', '/api/auth/google/start?mode=login&invite=ABCD-EFGH');
+    assert.equal(r.status, 302);
+    assert.equal(r.location, 'https://paws.example/api/auth/google/start?mode=login&invite=ABCD-EFGH');
+  } finally { await srv.close(); }
+});

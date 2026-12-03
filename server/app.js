@@ -316,6 +316,9 @@ export function createApp(db, { secureCookies = false, staticDir = null, google 
   // --- Google sign-in --------------------------------------------------------
   app.get('/api/auth/google/start', authLimit, (req, res) => {
     if (!google) return res.redirect(302, '/?auth_error=' + encodeURIComponent('Google sign-in isn’t set up on this server.'));
+    if (google.canonicalHost && req.get('host') !== google.canonicalHost) {
+      return res.redirect(302, google.publicUrl + req.originalUrl);
+    }
     const mode = req.query.mode === 'link' ? 'link' : 'login';
     if (mode === 'link' && !req.userId) return res.redirect(302, '/');
     const invite = normalizeInviteCode(req.query.invite);

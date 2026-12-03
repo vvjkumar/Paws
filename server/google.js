@@ -13,7 +13,10 @@ export function googleConfig(env = process.env) {
   const clientId = env.GOOGLE_CLIENT_ID;
   const clientSecret = env.GOOGLE_CLIENT_SECRET;
   if (!clientId || !clientSecret) return null;
-  return { clientId, clientSecret, publicUrl: env.PUBLIC_URL?.replace(/\/$/, '') || null };
+  const publicUrl = env.PUBLIC_URL?.trim().replace(/\/+$/, '') || null;
+  // With a PUBLIC_URL, sign-in always starts on that host, so the state cookie and
+  // Google's callback land on the same domain (Vercel serves several hostnames).
+  return { clientId, clientSecret, publicUrl, canonicalHost: publicUrl ? new URL(publicUrl).host : null };
 }
 
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
