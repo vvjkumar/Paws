@@ -19,7 +19,7 @@ function Topo() {
   );
 }
 
-export default function Home({ dog, photoUrl, events, now, onLog, onEdit, onTab }) {
+export default function Home({ dog, photoUrl, events, now, people, onLog, onEdit, onTab }) {
   const phase = phaseOf(now);
   const ink = sceneTextColor(phase);
   const goalHold = dog.goalHoldMinutes * 60 * 1000;
@@ -180,7 +180,7 @@ export default function Home({ dog, photoUrl, events, now, onLog, onEdit, onTab 
           </div>
           {todayEvents.length ? (
             <div className="card card-pad" style={{ padding: '8px 14px' }}>
-              <Timeline events={todayEvents} onEdit={onEdit} holdBefore={holdBefore} goalHold={goalHold} />
+              <Timeline events={todayEvents} onEdit={onEdit} holdBefore={holdBefore} goalHold={goalHold} people={people} />
             </div>
           ) : (
             <div className="empty card">

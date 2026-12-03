@@ -12,7 +12,7 @@ const FILTERS = [
   { id: 'water', label: 'Water' },
 ];
 
-export default function History({ dog, events, onEdit }) {
+export default function History({ dog, events, people, onEdit }) {
   const [filter, setFilter] = useState('all');
   const [limitDays, setLimitDays] = useState(14);
   const goalHold = dog.goalHoldMinutes * 60 * 1000;
@@ -76,7 +76,7 @@ export default function History({ dog, events, onEdit }) {
                 </span>
               </div>
               <div className="card" style={{ padding: '8px 14px' }}>
-                <Timeline events={g.shown} onEdit={onEdit} holdBefore={holdBefore} goalHold={goalHold} />
+                <Timeline events={g.shown} onEdit={onEdit} holdBefore={holdBefore} goalHold={goalHold} people={people} />
               </div>
             </section>
           );

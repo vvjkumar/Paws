@@ -284,3 +284,47 @@
 .list-row { width: 100%; display: flex; align-items: center; gap: 14px; padding: 12px 0; text-align: left; min-height: 62px; }
 .list-main { flex: 1; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .list-card .divider { margin-left: 52px; }
+
+/* ---------- Google + pack ---------- */
+.btn-google {
+  background: #FFFFFF; color: #1F1F1F;
+  border: 1px solid #DADCE0;
+  font-weight: 600; gap: 12px;
+  box-shadow: 0 1px 2px rgba(60, 64, 67, 0.08);
+}
+.or-divider { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: var(--muted); font-size: 12px; font-weight: 600; }
+.or-divider::before, .or-divider::after { content: ''; flex: 1; height: 1px; background: var(--line-strong); }
+
+.invite-banner {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px; border-radius: var(--r);
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
+}
+.member-avatar {
+  flex: none; border-radius: 50%;
+  display: inline-grid; place-items: center;
+  font-weight: 700; letter-spacing: -0.02em; line-height: 1;
+}
+.member-role { display: block; font-size: 12px; font-weight: 550; color: var(--muted); margin-top: 1px; }
+.invite-hero { display: flex; flex-direction: column; align-items: center; padding: 4px 8px 0; }
+.invite-stack { position: relative; padding-bottom: 12px; }
+.invite-faces { position: absolute; left: 50%; bottom: -4px; transform: translateX(-50%); display: flex; }
+.invite-faces > * + * { margin-left: -8px; }
+.invite-code { margin-top: 20px; padding: 18px; text-align: center; display: grid; gap: 6px; justify-items: center; }
+.invite-code .code { margin: 2px 0; font-size: 34px; font-weight: 750; letter-spacing: 0.08em; min-height: 42px; display: grid; place-items: center; }
+.invite-link {
+  width: 100%; border: 0; background: var(--surface-2); border-radius: 10px;
+  padding: 9px 12px; font-size: 12.5px; font-weight: 550; color: var(--ink-2); text-align: center;
+  text-overflow: ellipsis; outline: none;
+}
+.join-preview { display: flex; align-items: center; gap: 14px; padding: 14px; margin-top: 16px; }
+.join-instead {
+  width: 100%; margin-top: 18px; padding: 14px;
+  display: flex; align-items: center; gap: 12px; border-radius: var(--r);
+  transition: transform 0.2s var(--spring);
+}
+.join-instead:active { transform: scale(0.98); }
+.tl-note { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.tl-note > span:last-child:not(.tl-by) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-by { flex: none; font-weight: 650; color: var(--ink-2); }
+.tl-by + span::before { content: '· '; color: var(--faint); }

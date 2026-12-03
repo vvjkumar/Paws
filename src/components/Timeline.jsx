@@ -6,7 +6,8 @@ import { IconClock } from './Icons.jsx';
  * Vertical timeline (newest first). `holdBefore` maps potty event id → ms since
  * the previous potty break, so each break shows how long he held it.
  */
-export default function Timeline({ events, onEdit, holdBefore = {}, goalHold }) {
+export default function Timeline({ events, onEdit, holdBefore = {}, goalHold, people }) {
+  const showBy = people && people.size > 1;
   return (
     <ol className="timeline">
       {events.map((e, i) => {
@@ -28,7 +29,12 @@ export default function Timeline({ events, onEdit, holdBefore = {}, goalHold }) 
                     </span>
                   )}
                 </span>
-                {e.note && !(e.type === 'meal' && eventTitle(e) === e.note) && <span className="tl-note">{e.note}</span>}
+                {(e.note && !(e.type === 'meal' && eventTitle(e) === e.note)) || (showBy && e.createdBy) ? (
+                  <span className="tl-note">
+                    {showBy && e.createdBy && people.get(e.createdBy) && <span className="tl-by">{people.get(e.createdBy)}</span>}
+                    {e.note && !(e.type === 'meal' && eventTitle(e) === e.note) && <span>{e.note}</span>}
+                  </span>
+                ) : null}
               </span>
             </button>
           </li>

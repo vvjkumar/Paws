@@ -6,7 +6,8 @@ Designed for iPhone: Montserrat type, warm ivory and forest-green palette, illus
 
 ## Features
 
-- **Accounts:** username + password (scrypt-hashed), httpOnly session cookies, rate-limited auth, CSRF header guard.
+- **Accounts:** username + password (scrypt-hashed) or **Sign in with Google**, httpOnly session cookies, rate-limited auth, CSRF header guard. Password accounts can connect Google later from Profile.
+- **Packs:** several logins share one dog. Anyone in the pack can create an invite link (`/join/ABCD-2345`, valid 7 days, resettable). New people sign up (password or Google) straight into the pack; existing users can enter the code. Every entry records who logged it. The owner can remove people; if the owner leaves, ownership passes to the next member. The app re-syncs every 30 seconds, on tab switch, and when it returns to the foreground.
 - **Onboarding:** account, name, photo upload (cropped and resized on-device), breed and birthday, goals.
 - **Today:** live "holding it" ring toward the hold goal, today's breaks vs goal, accidents, pee/poop counts, water status, quick-log tiles, weekly coach tip, today's timeline.
 - **Logging:** potty (pee/poop toggles, both allowed in one break), accident, meal, water up / water back. Time presets (now, 5/15/30 min ago) or a custom time. Tap any entry to edit or delete.
@@ -50,10 +51,24 @@ On iPhone, open the site in Safari → Share → **Add to Home Screen** for the 
 | `PORT` | `3000` | |
 | `DATABASE_PATH` | `./data/paws.db` | SQLite file |
 | `NODE_ENV` | | `production` enables Secure cookies |
+| `GOOGLE_CLIENT_ID` | | Enables Google sign-in (with the secret) |
+| `GOOGLE_CLIENT_SECRET` | | |
+| `PUBLIC_URL` | request host | e.g. `https://paws.example.com`, used for the Google redirect URI |
+
+### Turning on Google sign-in
+
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials), configure the OAuth consent screen (External; scopes `openid`, `email`, `profile`), then publish it so it isn't limited to test users.
+2. Create an **OAuth client ID** of type **Web application**.
+3. Add the authorized redirect URI `https://YOUR_DOMAIN/api/auth/google/callback` (and `http://localhost:3000/api/auth/google/callback` for local testing).
+4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PUBLIC_URL`, then restart. The Google button appears automatically; without these variables it stays hidden.
+
+Sign-in uses the server-side authorization-code flow with PKCE, state and nonce checks, so it works in Safari and from an iPhone Home Screen app without loading any Google script.
+
+Existing databases upgrade automatically on start (each existing owner becomes the owner of their dog's pack).
 
 ## Demo build
 
-`npm run build:demo` outputs `dist-demo/`, a static build that stores everything in the browser's localStorage (no server) and adds an "Explore with a sample pup" option with three weeks of sample data.
+`npm run build:demo` outputs `dist-demo/`, a static build that stores everything in the browser's localStorage (no server) and adds an "Explore with a sample pup" option with three weeks of sample data and a second sample pack member. Invites work between accounts on the same device; Google sign-in needs the real server.
 
 ## Project layout
 

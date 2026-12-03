@@ -3,6 +3,8 @@ import Scene from '../components/Scene.jsx';
 import { IconCamera, IconChevronLeft, IconPaw, IconArrowRight, IconMoon, IconCheck } from '../components/Icons.jsx';
 import { api } from '../api/index.js';
 import { prepareSquarePhoto } from '../lib/image.js';
+import { JoinSheet } from '../components/PackSheets.jsx';
+import { IconUsers } from '../components/Icons.jsx';
 import { phaseOf } from '../lib/time.js';
 
 const STEPS = ['name', 'photo', 'about', 'goals'];
@@ -17,7 +19,8 @@ function Stepper({ value, onChange, min, max, step = 1, format }) {
   );
 }
 
-export default function Onboarding({ onDone, existing }) {
+export default function Onboarding({ onDone, onJoined, onLogout, existing }) {
+  const [joining, setJoining] = useState(false);
   const [step, setStep] = useState(0);
   const [name, setName] = useState(existing?.name || '');
   const [breed, setBreed] = useState(existing?.breed || '');
@@ -59,8 +62,8 @@ export default function Onboarding({ onDone, existing }) {
       <Scene phase={phaseOf()} height={170} className="ob-scene" />
       <div className="ob-top">
         {step > 0 ? <button className="icon-btn glass" onClick={() => setStep(step - 1)} aria-label="Back"><IconChevronLeft size={20} /></button> : <span style={{ width: 44 }} />}
-        <div className="ob-progress" aria-label={`Step ${step + 2} of 5`}>
-          {[0, ...STEPS.map((_, i) => i + 1)].map((i) => <span key={i} className={i <= step + 1 ? 'on' : ''} />)}
+        <div className="ob-progress" aria-label={`Step ${step + 1} of ${STEPS.length}`}>
+          {STEPS.map((_, i) => <span key={i} className={i <= step ? 'on' : ''} />)}
         </div>
         <span style={{ width: 44 }} />
       </div>
@@ -73,6 +76,14 @@ export default function Onboarding({ onDone, existing }) {
             <input className="input input-xl" style={{ marginTop: 32 }} value={name} onChange={(e) => setName(e.target.value)}
               placeholder="Milo" maxLength={40} autoFocus autoCapitalize="words" enterKeyHint="next"
               onKeyDown={(e) => e.key === 'Enter' && next()} />
+            <button type="button" className="join-instead card" onClick={() => setJoining(true)}>
+              <span className="ev-icon ev-water" style={{ width: 40, height: 40 }}><IconUsers size={20} /></span>
+              <span style={{ flex: 1, textAlign: 'left' }}>
+                <span className="h3" style={{ display: 'block', fontSize: 15 }}>Already have a pack?</span>
+                <span className="small">Join a family member’s dog with an invite code</span>
+              </span>
+              <IconArrowRight size={18} style={{ color: 'var(--muted)' }} />
+            </button>
           </div>
         )}
 
@@ -148,10 +159,15 @@ export default function Onboarding({ onDone, existing }) {
         {error && <div className="form-error" style={{ marginTop: 18 }}>{error}</div>}
       </div>
 
+      <JoinSheet open={joining} onClose={() => setJoining(false)} onJoined={(me) => { setJoining(false); onJoined(me); }} />
+
       <div className="ob-footer">
         <button className="btn btn-primary btn-block" onClick={next} disabled={busy}>
           {busy ? <span className="spinner" /> : step === STEPS.length - 1 ? <>Start tracking <IconCheck size={18} /></> : <>Continue <IconArrowRight size={18} /></>}
         </button>
+        {id === 'name' && onLogout && (
+          <button className="btn btn-block" style={{ height: 44, fontSize: 14, color: 'var(--muted)' }} onClick={onLogout}>Sign out</button>
+        )}
         {(id === 'photo' || id === 'about') && (
           <button className="btn btn-block" style={{ height: 44, fontSize: 14, color: 'var(--muted)' }} onClick={() => setStep(step + 1)}>Skip for now</button>
         )}
