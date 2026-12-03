@@ -12,6 +12,7 @@ const make = (paths, defaultSw = 1.7) =>
 export const IconHome = make(<><path d="M3.5 10.5 12 4l8.5 6.5" /><path d="M5.5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h3v-5.5h4V20h3a1.5 1.5 0 0 0 1.5-1.5V9" /></>);
 export const IconChart = make(<><path d="M4 20h16" /><rect x="5.5" y="11" width="3" height="6" rx="1.2" /><rect x="10.5" y="6" width="3" height="11" rx="1.2" /><rect x="15.5" y="13" width="3" height="4" rx="1.2" /></>);
 export const IconClock = make(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>);
+export const IconCalendar = make(<><rect x="3.5" y="5" width="17" height="15.5" rx="3" /><path d="M3.5 10h17M8 3v4M16 3v4" /></>);
 export const IconList = make(<><path d="M9 6.5h11M9 12h11M9 17.5h11" /><circle cx="4.5" cy="6.5" r="1" /><circle cx="4.5" cy="12" r="1" /><circle cx="4.5" cy="17.5" r="1" /></>);
 export const IconUser = make(<><circle cx="12" cy="8" r="3.8" /><path d="M4.5 20c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5" /></>);
 export const IconPlus = make(<path d="M12 5v14M5 12h14" />, 2.2);

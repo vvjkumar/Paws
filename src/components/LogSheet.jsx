@@ -1,15 +1,47 @@
 import { useEffect, useState } from 'react';
 import Sheet from './Sheet.jsx';
 import { EVENT_META, EventIcon } from './events.jsx';
-import { IconDrop, IconPoop, IconX, IconCheck, IconTrash, IconChevronLeft } from './Icons.jsx';
-import { toLocalInput, fromLocalInput, fmtTime, MIN } from '../lib/time.js';
+import { IconDrop, IconPoop, IconX, IconCheck, IconTrash, IconChevronLeft, IconCalendar, IconClock } from './Icons.jsx';
+import { fmtTime, startOfDay, addDays, MIN } from '../lib/time.js';
 
 const OFFSETS = [
   { label: 'Now', min: 0 },
-  { label: '5 min ago', min: 5 },
-  { label: '15 min ago', min: 15 },
-  { label: '30 min ago', min: 30 },
+  { label: '15m ago', min: 15 },
+  { label: '30m ago', min: 30 },
+  { label: '1h ago', min: 60 },
 ];
+
+const pad = (n) => String(n).padStart(2, '0');
+const dateValue = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const timeValue = (t) => { const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+/** "Today", "Yesterday", or a short date like "Mon, Dec 1" that fits half the row. */
+function dayLabel(t) {
+  const d = startOfDay(t), today = startOfDay(Date.now());
+  if (d === today) return 'Today';
+  if (d === addDays(today, -1)) return 'Yesterday';
+  const sameYear = new Date(t).getFullYear() === new Date().getFullYear();
+  return new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+}
+/** Combine a YYYY-MM-DD and an HH:MM (local time) into a timestamp. */
+function combine(date, time) {
+  const [y, mo, d] = date.split('-').map(Number);
+  const [h, mi] = time.split(':').map(Number);
+  const t = new Date(y, mo - 1, d, h, mi).getTime();
+  return Number.isFinite(t) ? t : null;
+}
+
+/** A tappable half of the date/time row: shows a friendly label, opens the native picker. */
+function PickerField({ type, value, max, label, Icon, onChange }) {
+  return (
+    <label className="when-field">
+      <Icon size={17} sw={2} />
+      <span className="tnum">{label}</span>
+      <input type={type} value={value} max={max} required aria-label={type === 'date' ? 'Date' : 'Time'}
+        onChange={(e) => e.target.value && onChange(e.target.value)}
+        onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch { /* not supported */ } }} />
+    </label>
+  );
+}
 const MEAL_PRESETS = ['Breakfast', 'Lunch', 'Dinner', 'Treat'];
 
 function ToggleCard({ on, onClick, Icon, label, sub, tone }) {
@@ -29,13 +61,15 @@ function Form({ type, initial, onSave, onDelete, onBack, busy }) {
   const [pee, setPee] = useState(initial?.pee ?? true);
   const [poop, setPoop] = useState(initial?.poop ?? false);
   const [note, setNote] = useState(initial?.note ?? '');
+  // offset (minutes before now) for the quick chips, or null once a date/time is picked
   const [offset, setOffset] = useState(initial ? null : 0);
-  const [custom, setCustom] = useState(toLocalInput(initial?.occurredAt ?? Date.now()));
+  const [custom, setCustom] = useState(initial?.occurredAt ?? Date.now());
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const hasPP = type === 'potty' || type === 'accident';
 
-  const when = offset === null ? fromLocalInput(custom) : Date.now() - offset * MIN;
+  const when = offset === null ? custom : Date.now() - offset * MIN;
+  const pick = (t) => { if (t) { setCustom(t); setOffset(null); setError(''); } };
 
   const submit = (ev) => {
     ev.preventDefault();
@@ -96,17 +130,19 @@ function Form({ type, initial, onSave, onDelete, onBack, busy }) {
       )}
 
       <p className="eyebrow" style={{ margin: '22px 4px 10px' }}>When</p>
-      <div className="chips">
-        {!initial && OFFSETS.map((o) => (
-          <button type="button" key={o.min} className="chip" aria-pressed={offset === o.min} onClick={() => setOffset(o.min)}>{o.label}</button>
-        ))}
-        <button type="button" className="chip" aria-pressed={offset === null} onClick={() => setOffset(null)}>
-          {offset === null ? 'Custom' : 'Pick time'}
-        </button>
+      <div className="when-row">
+        <PickerField type="date" value={dateValue(when)} max={dateValue(Date.now())} Icon={IconCalendar}
+          label={dayLabel(when)} onChange={(v) => pick(combine(v, timeValue(when)))} />
+        <PickerField type="time" value={timeValue(when)} Icon={IconClock}
+          label={fmtTime(when)} onChange={(v) => pick(combine(dateValue(when), v))} />
       </div>
-      {offset === null
-        ? <input className="input" type="datetime-local" value={custom} max={toLocalInput(Date.now())} onChange={(e) => setCustom(e.target.value)} style={{ marginTop: 12 }} aria-label="Date and time" />
-        : <p className="small" style={{ margin: '10px 4px 0' }}>Logging at <strong className="tnum" style={{ color: 'var(--ink)' }}>{fmtTime(when)}</strong></p>}
+      {!initial && (
+        <div className="chips" style={{ marginTop: 10 }}>
+          {OFFSETS.map((o) => (
+            <button type="button" key={o.min} className="chip" aria-pressed={offset === o.min} onClick={() => { setOffset(o.min); setError(''); }}>{o.label}</button>
+          ))}
+        </div>
+      )}
 
       {type !== 'water_back' && (
         <>
