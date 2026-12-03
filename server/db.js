@@ -116,6 +116,15 @@ export function createDb(driver) {
 }
 
 async function migrate(driver) {
+  // A serverless instance frozen mid-migration leaves its session "idle in transaction"
+  // while holding the lock. After 30s it is clearly abandoned: end it so its work rolls back.
+  await driver.query(`
+    SELECT pg_terminate_backend(a.pid)
+    FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+    WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = $1 AND l.granted
+      AND a.pid <> pg_backend_pid()
+      AND a.state = 'idle in transaction' AND a.state_change < now() - interval '30 seconds'`,
+  [MIGRATION_LOCK]).catch((err) => console.warn('Could not clear a stale migration lock:', err.message));
   await driver.transaction(async (t) => {
     // Never wait forever on a lock held by a stuck instance; give up and retry later.
     await t.query("SET LOCAL lock_timeout = '15s'");
