@@ -34,7 +34,7 @@ test('Google sign-in: hidden when unconfigured', async () => {
     assert.equal((await c.call('GET', '/api/config')).body.google, false);
     const r = await c.call('GET', '/api/auth/google/start');
     assert.match(r.location, /auth_error=/);
-  } finally { srv.close(); }
+  } finally { await srv.close(); }
 });
 
 test('Google sign-in: sign up, sign in again, join via invite, link to password account', async () => {
@@ -67,7 +67,7 @@ test('Google sign-in: sign up, sign in again, join via invite, link to password 
     const again = srv.client();
     await googleRoundTrip(again, '/api/auth/google/start');
     assert.equal((await again.call('GET', '/api/me')).body.user.id, me.user.id);
-    assert.equal(srv.db.prepare('SELECT COUNT(*) n FROM users').get().n, 2);
+    assert.equal((await srv.db.get('SELECT COUNT(*)::int AS n FROM users')).n, 2);
 
     // Google-only users can't unlink (they'd be locked out)
     assert.equal((await sam.call('DELETE', '/api/auth/google')).status, 400);
@@ -94,6 +94,6 @@ test('Google sign-in: sign up, sign in again, join via invite, link to password 
       await googleRoundTrip(viaGoogle, '/api/auth/google/start');
       assert.equal((await viaGoogle.call('GET', '/api/me')).body.user.id, om.user.id);
       assert.equal((await o.call('DELETE', '/api/auth/google')).body.user.google, false);
-    } finally { srv2.close(); }
-  } finally { srv.close(); }
+    } finally { await srv2.close(); }
+  } finally { await srv.close(); }
 });

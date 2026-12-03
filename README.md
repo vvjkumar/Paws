@@ -18,7 +18,7 @@ Analytics are computed in the browser's local timezone. A gap between breaks tha
 
 ## Run it
 
-Requires Node 22.13+ (uses the built-in `node:sqlite`, no native modules).
+Requires Node 22+. Data lives in Postgres. Without a `DATABASE_URL`, the server runs an embedded Postgres ([PGlite](https://pglite.dev)) in `./data/pglite`, so local development needs no database setup.
 
 ```bash
 npm install
@@ -33,23 +33,38 @@ npm run dev:server   # terminal 1
 npm run dev:web      # terminal 2 → open http://localhost:5173 (or your LAN IP on your iPhone)
 ```
 
-Tests: `npm test`
+Tests: `npm test` (embedded Postgres). To run them against a real server: `TEST_DATABASE_URL=postgres://user@host:5432/postgres npm test` (each test creates its own database).
 
 ## Deploy
 
+### Vercel (recommended)
+
+The Vite build is served from Vercel's CDN, and `api/index.js` runs the Express API as one Vercel Function (`vercel.json` routes `/api/*` to it and everything else to the app).
+
+1. Import the GitHub repo into Vercel. The framework (Vite), build command and output folder come from `vercel.json`.
+2. In the project, open **Storage → Create Database → Neon (Postgres)** and connect it to the project for all environments. This sets `DATABASE_URL`.
+3. Redeploy. Tables are created automatically on the first request (migrations are versioned and guarded by a Postgres advisory lock).
+4. Optional: add the Google variables below and set `PUBLIC_URL` to your production URL.
+
+`GET /api/health` returns `{"ok":true}` once the database is reachable.
+
+### Docker / any Node host
+
 ```bash
 docker build -t paws .
-docker run -p 3000:3000 -v paws-data:/data paws
+docker run -p 3000:3000 -v paws-data:/data paws                          # embedded Postgres in /data
+docker run -p 3000:3000 -e DATABASE_URL=postgres://... paws              # or an external Postgres
 ```
 
-Works on any host that runs a container with a persistent disk (Render, Railway, Fly.io). Mount a volume at `/data`; the SQLite database lives at `/data/paws.db`. Serve over HTTPS (cookies are `Secure` in production; set `INSECURE_COOKIES=1` only for local HTTP testing).
+Serve over HTTPS (cookies are `Secure` in production; set `INSECURE_COOKIES=1` only for local HTTP testing).
 
 On iPhone, open the site in Safari → Share → **Add to Home Screen** for the full-screen app.
 
 | Env var | Default | |
 |---|---|---|
 | `PORT` | `3000` | |
-| `DATABASE_PATH` | `./data/paws.db` | SQLite file |
+| `DATABASE_URL` | | Postgres connection string (`POSTGRES_URL` also works). Set automatically by the Neon integration on Vercel |
+| `PGLITE_DIR` | `./data/pglite` | Where the embedded Postgres keeps data when there is no `DATABASE_URL` |
 | `NODE_ENV` | | `production` enables Secure cookies |
 | `GOOGLE_CLIENT_ID` | | Enables Google sign-in (with the secret) |
 | `GOOGLE_CLIENT_SECRET` | | |
@@ -64,7 +79,7 @@ On iPhone, open the site in Safari → Share → **Add to Home Screen** for the 
 
 Sign-in uses the server-side authorization-code flow with PKCE, state and nonce checks, so it works in Safari and from an iPhone Home Screen app without loading any Google script.
 
-Existing databases upgrade automatically on start (each existing owner becomes the owner of their dog's pack).
+Schema changes are versioned migrations in `server/db.js` and apply automatically on start.
 
 ## Demo build
 
@@ -73,7 +88,8 @@ Existing databases upgrade automatically on start (each existing owner becomes t
 ## Project layout
 
 ```
-server/        Express API, SQLite schema, auth, tests
+api/           Vercel Function entry point
+server/        Express API, Postgres schema and drivers (pg, PGlite), auth, tests
 src/api/       http client (real) and localStorage adapter (demo)
 src/lib/       time formatting, analytics, sample data, image resize
 src/components Scene (illustrations), charts, sheets, timeline, icons

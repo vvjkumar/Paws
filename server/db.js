@@ -1,134 +1,126 @@
-// SQLite storage using Node's built-in driver (no native dependencies).
-// Schema changes are versioned with PRAGMA user_version.
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+// Postgres storage. One small async interface over two drivers:
+//   - node-postgres (`pg`) for a real server such as Neon on Vercel  → db-pg.js
+//   - PGlite (Postgres compiled to WASM) for local dev, tests and self-hosting → db-pglite.js
+// Every query uses $1-style placeholders. Times are stored as epoch milliseconds (BIGINT).
 
 export const EVENT_TYPES = ['potty', 'meal', 'accident', 'water_away', 'water_back'];
 
 const MIGRATIONS = [
-  // 1: original single-owner schema (no-op on databases created by v1 of the app)
+  // 1: users (password and/or Google), sessions, dogs shared by a pack, invites, events.
   `
-    CREATE TABLE IF NOT EXISTS users (
-      id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      username    TEXT NOT NULL UNIQUE COLLATE NOCASE,
-      pass_hash   TEXT NOT NULL,
-      created_at  INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash  TEXT PRIMARY KEY,
-      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      expires_at  INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
-    CREATE TABLE IF NOT EXISTS dogs (
-      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id            INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
-      name               TEXT NOT NULL,
-      breed              TEXT,
-      birthday           TEXT,
-      goal_breaks        INTEGER NOT NULL DEFAULT 3,
-      goal_hold_minutes  INTEGER NOT NULL DEFAULT 360,
-      photo              BLOB,
-      photo_type         TEXT,
-      photo_version      INTEGER NOT NULL DEFAULT 0,
-      created_at         INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS events (
-      id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      dog_id      INTEGER NOT NULL REFERENCES dogs(id) ON DELETE CASCADE,
-      type        TEXT NOT NULL CHECK (type IN ('potty','meal','accident','water_away','water_back')),
-      occurred_at INTEGER NOT NULL,
-      pee         INTEGER NOT NULL DEFAULT 0,
-      poop        INTEGER NOT NULL DEFAULT 0,
-      note        TEXT,
-      created_at  INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS events_dog_time ON events(dog_id, occurred_at);
-  `,
-  // 2: Google sign-in + shared packs (many people → one dog) + invites + event authorship
-  `
-    CREATE TABLE users_new (
-      id            INTEGER PRIMARY KEY AUTOINCREMENT,
-      username      TEXT UNIQUE COLLATE NOCASE,
+    CREATE TABLE users (
+      id            SERIAL PRIMARY KEY,
+      username      TEXT,
       pass_hash     TEXT,
       google_sub    TEXT UNIQUE,
       email         TEXT,
       display_name  TEXT,
-      created_at    INTEGER NOT NULL,
+      created_at    BIGINT NOT NULL,
       CHECK (pass_hash IS NOT NULL OR google_sub IS NOT NULL)
     );
-    INSERT INTO users_new (id, username, pass_hash, created_at)
-      SELECT id, username, pass_hash, created_at FROM users;
-    DROP TABLE users;
-    ALTER TABLE users_new RENAME TO users;
+    CREATE UNIQUE INDEX users_username_lower ON users (lower(username));
 
-    CREATE TABLE dogs_new (
-      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    CREATE TABLE sessions (
+      token_hash  TEXT PRIMARY KEY,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at  BIGINT NOT NULL
+    );
+    CREATE INDEX sessions_user ON sessions(user_id);
+
+    CREATE TABLE dogs (
+      id                 SERIAL PRIMARY KEY,
       name               TEXT NOT NULL,
       breed              TEXT,
       birthday           TEXT,
       goal_breaks        INTEGER NOT NULL DEFAULT 3,
       goal_hold_minutes  INTEGER NOT NULL DEFAULT 360,
-      photo              BLOB,
+      photo              BYTEA,
       photo_type         TEXT,
       photo_version      INTEGER NOT NULL DEFAULT 0,
       created_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      created_at         INTEGER NOT NULL
+      created_at         BIGINT NOT NULL
     );
-    INSERT INTO dogs_new (id, name, breed, birthday, goal_breaks, goal_hold_minutes, photo, photo_type, photo_version, created_by, created_at)
-      SELECT id, name, breed, birthday, goal_breaks, goal_hold_minutes, photo, photo_type, photo_version, user_id, created_at FROM dogs;
-    DROP TABLE dogs;
-    ALTER TABLE dogs_new RENAME TO dogs;
 
     CREATE TABLE dog_members (
       dog_id     INTEGER NOT NULL REFERENCES dogs(id) ON DELETE CASCADE,
       user_id    INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
       role       TEXT NOT NULL CHECK (role IN ('owner','member')),
-      joined_at  INTEGER NOT NULL,
+      joined_at  BIGINT NOT NULL,
       PRIMARY KEY (dog_id, user_id)
     );
-    INSERT INTO dog_members (dog_id, user_id, role, joined_at)
-      SELECT id, created_by, 'owner', created_at FROM dogs WHERE created_by IS NOT NULL;
 
     CREATE TABLE invites (
       code        TEXT PRIMARY KEY,
       dog_id      INTEGER NOT NULL REFERENCES dogs(id) ON DELETE CASCADE,
       created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      created_at  INTEGER NOT NULL,
-      expires_at  INTEGER NOT NULL,
-      revoked_at  INTEGER
+      created_at  BIGINT NOT NULL,
+      expires_at  BIGINT NOT NULL,
+      revoked_at  BIGINT
     );
     CREATE INDEX invites_dog ON invites(dog_id);
 
-    ALTER TABLE events ADD COLUMN created_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+    CREATE TABLE events (
+      id          SERIAL PRIMARY KEY,
+      dog_id      INTEGER NOT NULL REFERENCES dogs(id) ON DELETE CASCADE,
+      type        TEXT NOT NULL CHECK (type IN ('potty','meal','accident','water_away','water_back')),
+      occurred_at BIGINT NOT NULL,
+      pee         SMALLINT NOT NULL DEFAULT 0,
+      poop        SMALLINT NOT NULL DEFAULT 0,
+      note        TEXT,
+      created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at  BIGINT NOT NULL
+    );
+    CREATE INDEX events_dog_time ON events(dog_id, occurred_at);
   `,
 ];
 
-export function openDb(file) {
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
-  const db = new DatabaseSync(file);
-  db.exec('PRAGMA journal_mode = WAL;');
-  migrate(db);
-  db.exec('PRAGMA foreign_keys = ON;');
-  return db;
+// Arbitrary constant so concurrent cold starts don't run migrations twice.
+const MIGRATION_LOCK = 724_119_001;
+
+/**
+ * Wrap a driver ({ query(sql, params) → {rows, rowCount}, transaction(fn), close() })
+ * in the helpers the app uses. Migrations run once, before the first query.
+ */
+export function createDb(driver) {
+  const wrap = (exec) => ({
+    all: async (sql, params = []) => (await exec(sql, params)).rows,
+    get: async (sql, params = []) => (await exec(sql, params)).rows[0],
+    run: async (sql, params = []) => {
+      const r = await exec(sql, params);
+      return { changes: r.rowCount, rows: r.rows };
+    },
+  });
+
+  const ready = migrate(driver);
+  ready.catch(() => {}); // surfaced on first query instead of as an unhandled rejection
+  const base = wrap(async (sql, params) => { await ready; return driver.query(sql, params); });
+
+  return {
+    ...base,
+    ready,
+    /** Run fn inside one transaction; fn receives the same all/get/run helpers. */
+    async tx(fn) {
+      await ready;
+      return driver.transaction((t) => fn(wrap((sql, params) => t.query(sql, params))));
+    },
+    close: () => driver.close(),
+  };
 }
 
-export function migrate(db) {
-  const current = db.prepare('PRAGMA user_version').get().user_version;
-  for (let v = current; v < MIGRATIONS.length; v++) {
-    // Table rebuilds need foreign keys off (SQLite's documented 12-step procedure).
-    db.exec('PRAGMA foreign_keys = OFF;');
-    db.exec('BEGIN;');
-    try {
-      db.exec(MIGRATIONS[v]);
-      const broken = db.prepare('PRAGMA foreign_key_check').all();
-      if (broken.length) throw new Error(`Migration ${v + 1} left ${broken.length} broken foreign keys`);
-      db.exec(`PRAGMA user_version = ${v + 1};`);
-      db.exec('COMMIT;');
-    } catch (err) {
-      db.exec('ROLLBACK;');
-      throw err;
+async function migrate(driver) {
+  await driver.transaction(async (t) => {
+    await t.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK]);
+    await t.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at BIGINT NOT NULL)');
+    const { rows } = await t.query('SELECT COALESCE(MAX(version), 0) AS v FROM schema_migrations');
+    for (let v = Number(rows[0].v); v < MIGRATIONS.length; v++) {
+      for (const stmt of splitStatements(MIGRATIONS[v])) await t.query(stmt);
+      await t.query('INSERT INTO schema_migrations (version, applied_at) VALUES ($1, $2)', [v + 1, Date.now()]);
     }
-  }
+  });
+  await driver.query('DELETE FROM sessions WHERE expires_at < $1', [Date.now()]);
 }
+
+// Prepared statements (used by both drivers when params are passed) take one statement at a time.
+const splitStatements = (sql) => sql.split(/;\s*(?:\n|$)/).map((s) => s.trim()).filter(Boolean);
+
+export const MIGRATION_COUNT = MIGRATIONS.length;

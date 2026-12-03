@@ -73,7 +73,7 @@ test('invite to pack: shared dog, shared log, roles, leaving', async () => {
 
     // Deleting the last member's account deletes the dog and its log
     await b.call('DELETE', '/api/me');
-    assert.equal(srv.db.prepare('SELECT COUNT(*) n FROM dogs').get().n, 0);
+    assert.equal((await srv.db.get('SELECT COUNT(*)::int AS n FROM dogs')).n, 0);
     assert.equal(alex.id > 0, true);
-  } finally { srv.close(); }
+  } finally { await srv.close(); }
 });

@@ -66,5 +66,5 @@ test('register, onboard, log events, data round trip and isolation', async () =>
     const login = await call('POST', '/api/auth/login', { username: 'Milo_Family', password: 'goodboy123' });
     assert.equal(login.status, 200);
     assert.equal(login.body.dog.name, 'Milo');
-  } finally { srv.close(); }
+  } finally { await srv.close(); }
 });

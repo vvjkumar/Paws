@@ -1,9 +1,31 @@
-import { openDb } from '../db.js';
+import { randomBytes } from 'node:crypto';
+import { openPgliteDb } from '../db-pglite.js';
+
+/**
+ * A fresh, empty database. Uses in-process PGlite, or a real Postgres server when
+ * TEST_DATABASE_URL is set (a new database is created on it for each call).
+ */
+export async function freshDb() {
+  const admin = process.env.TEST_DATABASE_URL;
+  if (!admin) return openPgliteDb();
+  const { default: pg } = await import('pg');
+  const { openPgDb } = await import('../db-pg.js');
+  const name = `paws_test_${randomBytes(6).toString('hex')}`;
+  const c = new pg.Client(admin);
+  await c.connect();
+  await c.query(`CREATE DATABASE ${name}`);
+  await c.end();
+  const url = new URL(admin);
+  url.pathname = `/${name}`;
+  return openPgDb(url.toString());
+}
 import { createApp } from '../app.js';
 
 /** Spins up the app on a random port; returns a client factory with per-client cookie jars. */
 export async function startServer(options = {}) {
-  const db = options.db || openDb(':memory:');
+  const ownDb = !options.db;
+  const db = options.db || await freshDb();
+  await db.ready;
   const app = createApp(db, options);
   const server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -44,5 +66,5 @@ export async function startServer(options = {}) {
     };
     return { call, jar };
   };
-  return { base, client, db, close: () => server.close() };
+  return { base, client, db, close: async () => { server.close(); if (ownDb) await db.close(); } };
 }

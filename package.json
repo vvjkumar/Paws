@@ -4,18 +4,23 @@
   "private": true,
   "description": "Paws: a premium, mobile-first house-training tracker for your dog.",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node --watch server/index.js & vite",
     "dev:server": "node --watch server/index.js",
     "dev:web": "vite",
     "build": "vite build",
     "build:demo": "vite build --mode demo --outDir dist-demo",
-    "start": "NODE_ENV=production node --disable-warning=ExperimentalWarning server/index.js",
+    "start": "NODE_ENV=production node server/index.js",
     "test": "node --test server/test/*.test.js"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "@electric-sql/pglite": "^0.6.1",
+    "@vercel/functions": "^3.12.1",
+    "express": "^5.1.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@fontsource-variable/montserrat": "^5.2.0",
